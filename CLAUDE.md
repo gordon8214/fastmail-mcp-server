@@ -43,7 +43,18 @@ This repo also ships as a Claude Code plugin (and single-plugin marketplace). Th
 - `.mcp.json` — defines the `fastmail` server as `node ${CLAUDE_PLUGIN_ROOT}/build/index.js`, mapping `${user_config.*}` into `FASTMAIL_EMAIL` / `FASTMAIL_API_TOKEN`. The existing `process.env` reads in [src/index.ts](src/index.ts) pick these up unchanged — `dotenv.config()` silently no-ops when there's no `.env` in CWD.
 - `build/` is **committed** so users don't have to `npm install`. Don't put `build/` back in `.gitignore`. `tsconfig.json` has `sourceMap`/`declarationMap` off so the committed output stays minimal — leave them off.
 
-**Releasing a new version**: bump `version` in **all three** of `package.json`, `.claude-plugin/plugin.json`, and the `plugins[].version` in `.claude-plugin/marketplace.json`. Then run `npm run verify-build` — it rebuilds `build/` and fails if the result diverges from what's committed. Commit any resulting `build/` changes before tagging.
+### MCP Bundle (`.mcpb`) layout
+
+Parallel to the Claude Code plugin, this repo also produces an **MCP Bundle** that installs into the Claude desktop app (claude.ai for macOS/Windows). The bundle contract:
+
+- [manifest.json](manifest.json) (repo root) — `manifest_version: "0.3"`. Declares the same `fastmail_email` + `fastmail_api_token` user_config as the plugin. Uses the manifest substitution token `${__dirname}` (the MCP Bundle equivalent of `${CLAUDE_PLUGIN_ROOT}` — at runtime it resolves to the absolute path of the extracted bundle root, NOT Node's `__dirname`) and the same `${user_config.*}` env substitution into `FASTMAIL_EMAIL` / `FASTMAIL_API_TOKEN`.
+- [scripts/pack-mcpb.mjs](scripts/pack-mcpb.mjs) — Node script that does staging + pack in one shot. Cross-platform; no shell-quoting traps with `$npm_package_version`. Also prunes `*.test.js`, `zod/src/`, and stray `.package-lock.json` from the bundled `node_modules/` to shrink the artifact.
+- `dist-mcpb/` — staging directory built by `scripts/pack-mcpb.mjs`. Holds a copy of `build/`, `manifest.json`, `package.json`, and a fresh pruned `node_modules/`. Gitignored.
+- `fastmail-mcp-<version>.mcpb` — the distributable, produced by `npm run pack:mcpb` (which runs `tsc` then `node scripts/pack-mcpb.mjs`, which in turn calls `npx @anthropic-ai/mcpb pack`). A zip archive bundling everything in `dist-mcpb/`. Gitignored; publish as a GitHub release asset rather than committing.
+
+The bundle ships its own `node_modules/` because the desktop-app runtime is not expected to run `npm install` for the user. Same `process.env` reads in [src/index.ts](src/index.ts) pick the values up unchanged.
+
+**Releasing a new version**: bump `version` in **all four** of `package.json`, `.claude-plugin/plugin.json`, the `plugins[].version` in `.claude-plugin/marketplace.json`, and `manifest.json`. Then run `npm run verify-build` — it rebuilds `build/` and fails if the result diverges from what's committed. Commit any resulting `build/` changes before tagging. Finally run `npm run pack:mcpb` to produce the desktop-extension artifact for the GitHub release.
 
 **Fallback if `${user_config.*}` doesn't resolve**: the documented format above is what `code.claude.com/docs/en/plugins-reference.md` describes, but if a particular Claude Code build doesn't surface install-time prompts, the user has to fall back to the standalone server (run `node build/index.js` with `FASTMAIL_EMAIL` and `FASTMAIL_API_TOKEN` in a `.env` file). Don't rely on shell env vars overriding `${user_config.*}` in `.mcp.json` — empty user_config substitutes to empty string and shadows the shell env.
 

@@ -1,0 +1,45 @@
+{
+  "manifest_version": "0.3",
+  "name": "fastmail-mcp",
+  "display_name": "Fastmail",
+  "version": "1.1.0",
+  "description": "Fastmail email management via JMAP — list/search/send mail, drafts, labels, analytics",
+  "author": {
+    "name": "Alejandro Diaz de Cerio",
+    "email": "alexdiaz@fastmail.com"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/alexdiazdecerio/fastmail-mcp-server",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/alexdiazdecerio/fastmail-mcp-server"
+  },
+  "keywords": ["fastmail", "email", "jmap", "mcp"],
+  "server": {
+    "type": "node",
+    "entry_point": "build/index.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/build/index.js"],
+      "env": {
+        "FASTMAIL_EMAIL": "${user_config.fastmail_email}",
+        "FASTMAIL_API_TOKEN": "${user_config.fastmail_api_token}"
+      }
+    }
+  },
+  "user_config": {
+    "fastmail_email": {
+      "type": "string",
+      "title": "Fastmail email address",
+      "description": "Your Fastmail email (e.g. you@fastmail.com)",
+      "required": true
+    },
+    "fastmail_api_token": {
+      "type": "string",
+      "title": "Fastmail API token",
+      "description": "Create at https://www.fastmail.com/settings/security/tokens with Mail + Submission scopes. NOT an app password.",
+      "sensitive": true,
+      "required": true
+    }
+  }
+}

@@ -19,6 +19,19 @@ claude --plugin-dir /path/to/fastmail-mcp-server
 
 If your Claude Code build doesn't surface the install-time prompts, the standalone server in the Development section below is a working alternative — run it directly with `FASTMAIL_EMAIL` and `FASTMAIL_API_TOKEN` in a `.env` file.
 
+🖥️ Install as a Claude desktop extension
+----------------------------------------
+
+For the [Claude desktop app](https://claude.ai/download) (macOS/Windows), this repo also ships as an MCP Bundle (`.mcpb`) — a one-click installable extension.
+
+1.   Download the latest `fastmail-mcp-<version>.mcpb` asset from the [latest release](https://github.com/alexdiazdecerio/fastmail-mcp-server/releases/latest).
+2.   Open it (double-click on macOS, or drag into the Claude desktop app).
+3.   Enter your Fastmail email and [API token](https://www.fastmail.com/settings/security/tokens) (Mail + Submission scopes; **not** an app password) when prompted. The token field is masked.
+
+The bundle includes a portable `node_modules/`, so no `npm install` is required on the user's machine.
+
+**Maintainers**: `npm run pack:mcpb` produces the `.mcpb` artifact. See [CLAUDE.md](CLAUDE.md) for the full release flow.
+
 🧪 Development
 --------------
 

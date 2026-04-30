@@ -20,6 +20,7 @@
     "inspector": "npx @modelcontextprotocol/inspector build/index.js",
     "prepublishOnly": "npm run build",
     "verify-build": "npm run build && git diff --quiet -- build/ || (echo 'build/ is out of date — re-run npm run build and commit the result' >&2 && exit 1)",
+    "pack:mcpb": "npm run build && node scripts/pack-mcpb.mjs",
     "test": "echo \"Tests will be added in future versions\" && exit 0"
   },
   "keywords": [
