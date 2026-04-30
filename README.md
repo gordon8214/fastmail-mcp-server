@@ -1,4 +1,24 @@
 
+🚀 Install as a Claude Code plugin
+----------------------------------
+
+This repo doubles as a single-plugin marketplace for [Claude Code](https://claude.com/claude-code). One command to add the marketplace, one to install:
+
+```bash
+/plugin marketplace add alexdiazdecerio/fastmail-mcp-server
+/plugin install fastmail-mcp@fastmail-mcp-server
+```
+
+When the plugin is enabled, Claude Code prompts you for your Fastmail email and an [API token](https://www.fastmail.com/settings/security/tokens) (Mail + Submission scopes; **not** an app password). Values are stored in your Claude Code plugin config — treat that directory as secret-bearing.
+
+To install from a local checkout while developing the plugin itself:
+
+```bash
+claude --plugin-dir /path/to/fastmail-mcp-server
+```
+
+If your Claude Code build doesn't surface the install-time prompts, the standalone server in the Development section below is a working alternative — run it directly with `FASTMAIL_EMAIL` and `FASTMAIL_API_TOKEN` in a `.env` file.
+
 🧪 Development
 --------------
 
@@ -14,10 +34,11 @@ npm run inspector  # Debug with MCP inspector
 ### Testing
 
 ```bash
-npm test           # Run test suite
-npm run lint       # Code quality checks
+npm test           # Stub — no real test suite yet
 npm audit          # Security vulnerability scan
 ```
+
+There is no real test suite. `test-analytics.js` at the repo root is an ad-hoc script, not wired into `npm test`.
 
 🛡️ Security
 ------------
@@ -30,7 +51,7 @@ npm audit          # Security vulnerability scan
 🤝 Contributing
 ---------------
 
-We welcome contributions! Please see our [Contributing Guide](https://github.com/alexdiazdecerio/fastmail-mcp-server/blob/main/CONTRIBUTING.md) for details.
+Contributions are welcome. The project does not yet have a `CONTRIBUTING.md` — open an issue or PR and we'll iterate from there.
 
 ### Development Workflow
 

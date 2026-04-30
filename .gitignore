@@ -2,7 +2,8 @@
 node_modules/
 
 # Build output
-build/
+# Note: build/ is intentionally NOT ignored — it ships with the Claude Code plugin
+# so users can install without running npm install/build themselves.
 dist/
 *.tsbuildinfo
 

@@ -19,6 +19,7 @@
     "dev": "npm run build && node build/index.js",
     "inspector": "npx @modelcontextprotocol/inspector build/index.js",
     "prepublishOnly": "npm run build",
+    "verify-build": "npm run build && git diff --quiet -- build/ || (echo 'build/ is out of date — re-run npm run build and commit the result' >&2 && exit 1)",
     "test": "echo \"Tests will be added in future versions\" && exit 0"
   },
   "keywords": [
@@ -58,6 +59,7 @@
   },
   "devDependencies": {
     "@types/node": "^20.11.24",
+    "@types/node-fetch": "^2.6.13",
     "typescript": "^5.3.3"
   },
   "publishConfig": {

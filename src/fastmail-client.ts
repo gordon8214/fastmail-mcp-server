@@ -90,8 +90,6 @@ export class FastmailClient {
   ) {}
 
   async initialize(): Promise<void> {
-    console.error('🚀 FASTMAIL CLIENT INITIALIZE - VERSION NUEVA CON LOGS');
-    
     // Get session
     const sessionResponse = await fetch('https://api.fastmail.com/jmap/session', {
       headers: {
@@ -266,23 +264,9 @@ export class FastmailClient {
     inReplyTo?: string;
     references?: string[];
   }): Promise<{ emailId: string; sentAt: string }> {
-    console.error('🚀 INICIO sendEmail - Parametros:', JSON.stringify({
-      to: options.to,
-      cc: options.cc,
-      subject: options.subject,
-      hasTextBody: !!options.textBody
-    }, null, 2));
-    
     try {
-      // Get the drafts mailbox ID
-      console.error('🔍 Intentando obtener drafts mailbox...');
       const draftsMailboxId = await this.getDraftsMailbox();
-      console.error('✅ Drafts mailbox obtenido:', draftsMailboxId);
-      
-      // Get the primary identity
-      console.error('🆔 Intentando obtener identidad...');
       const identityId = await this.getPrimaryIdentity();
-      console.error('✅ Identidad obtenida:', identityId);
     
     // Create email draft
     const bodyParts: any[] = [];
@@ -371,14 +355,9 @@ export class FastmailClient {
       ]
     });
 
-    console.error('JMAP Response:', JSON.stringify(response, null, 2));
-
     const [, createResult] = response.methodResponses[0];
     const [, sendResult] = response.methodResponses[1];
-    
-    console.error('Create Result:', JSON.stringify(createResult, null, 2));
-    console.error('Send Result:', JSON.stringify(sendResult, null, 2));
-    
+
     if (!createResult || !createResult.created || !createResult.created.draft) {
       throw new Error(`Failed to create draft: ${JSON.stringify(createResult)}`);
     }
@@ -392,10 +371,7 @@ export class FastmailClient {
     
     return { emailId, sentAt };
     } catch (error) {
-      console.error('❌ ERROR COMPLETO en sendEmail:', error instanceof Error ? error.message : String(error));
-      if (error instanceof Error && error.stack) {
-        console.error('Stack trace:', error.stack);
-      }
+      console.error('sendEmail failed:', error instanceof Error ? error.message : String(error));
       throw error;
     }
   }
@@ -461,55 +437,29 @@ export class FastmailClient {
   }
 
   private async getDraftsMailbox(): Promise<string> {
-    console.error('🔍 Buscando mailbox de drafts...');
-    
-    try {
-      const mailboxes = await this.getMailboxes();
-      console.error('📁 Mailboxes encontrados:', JSON.stringify(mailboxes.map(mb => ({ id: mb.id, name: mb.name, role: mb.role })), null, 2));
-      
-      const draftsMailbox = mailboxes.find(mb => mb.role === 'drafts');
-      console.error('📝 Drafts mailbox encontrado:', JSON.stringify(draftsMailbox, null, 2));
-      
-      if (!draftsMailbox) {
-        throw new Error('Drafts mailbox not found');
-      }
-      
-      console.error('✅ Drafts mailbox ID:', draftsMailbox.id);
-      return draftsMailbox.id;
-    } catch (error) {
-      console.error('❌ Error en getDraftsMailbox:', error instanceof Error ? error.message : String(error));
-      throw error;
+    const mailboxes = await this.getMailboxes();
+    const draftsMailbox = mailboxes.find(mb => mb.role === 'drafts');
+    if (!draftsMailbox) {
+      throw new Error('Drafts mailbox not found');
     }
+    return draftsMailbox.id;
   }
 
   private async getPrimaryIdentity(): Promise<string> {
-    console.error('🆔 Buscando identidad principal...');
-    
-    try {
-      const response = await this.makeRequest({
-        using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:submission'],
-        methodCalls: [
-          ['Identity/get', {
-            accountId: this.accountId,
-            ids: null
-          }, '0']
-        ]
-      });
-      
-      const [, result] = response.methodResponses[0];
-      console.error('🆔 Identidades encontradas:', JSON.stringify(result.list, null, 2));
-      
-      // Use the first identity (usually the primary one)
-      if (!result.list || result.list.length === 0) {
-        throw new Error('No identities found');
-      }
-      
-      const identityId = result.list[0].id;
-      console.error('✅ Identidad seleccionada:', identityId);
-      return identityId;
-    } catch (error) {
-      console.error('❌ Error en getPrimaryIdentity:', error instanceof Error ? error.message : String(error));
-      throw error;
+    const response = await this.makeRequest({
+      using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:submission'],
+      methodCalls: [
+        ['Identity/get', {
+          accountId: this.accountId,
+          ids: null
+        }, '0']
+      ]
+    });
+
+    const [, result] = response.methodResponses[0];
+    if (!result.list || result.list.length === 0) {
+      throw new Error('No identities found');
     }
+    return result.list[0].id;
   }
 }

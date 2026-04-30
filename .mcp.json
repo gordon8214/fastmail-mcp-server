@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "fastmail": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/build/index.js"],
+      "env": {
+        "FASTMAIL_EMAIL": "${user_config.fastmail_email}",
+        "FASTMAIL_API_TOKEN": "${user_config.fastmail_api_token}"
+      }
+    }
+  }
+}

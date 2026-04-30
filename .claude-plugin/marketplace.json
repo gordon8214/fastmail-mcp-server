@@ -1,0 +1,17 @@
+{
+  "name": "fastmail-mcp-server",
+  "description": "Single-plugin marketplace for the Fastmail MCP server (JMAP-backed email tools for Claude Code).",
+  "owner": {
+    "name": "Alejandro Diaz de Cerio",
+    "email": "alexdiaz@fastmail.com",
+    "url": "https://github.com/alexdiazdecerio"
+  },
+  "plugins": [
+    {
+      "name": "fastmail-mcp",
+      "source": "./",
+      "version": "1.1.0",
+      "description": "Fastmail email management via JMAP for Claude Code"
+    }
+  ]
+}

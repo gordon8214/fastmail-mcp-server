@@ -34,6 +34,19 @@ Three source files, layered:
 
 All logging in this codebase uses `console.error` (stderr) — never `console.log`. Anything written to stdout will corrupt the MCP framing and the client will disconnect. When adding diagnostics, keep them on stderr.
 
+### Plugin layout
+
+This repo also ships as a Claude Code plugin (and single-plugin marketplace). The plugin contract:
+
+- `.claude-plugin/plugin.json` — manifest with `userConfig` for `fastmail_email` + `fastmail_api_token` (sensitive).
+- `.claude-plugin/marketplace.json` — lets users `/plugin marketplace add` this repo directly.
+- `.mcp.json` — defines the `fastmail` server as `node ${CLAUDE_PLUGIN_ROOT}/build/index.js`, mapping `${user_config.*}` into `FASTMAIL_EMAIL` / `FASTMAIL_API_TOKEN`. The existing `process.env` reads in [src/index.ts](src/index.ts) pick these up unchanged — `dotenv.config()` silently no-ops when there's no `.env` in CWD.
+- `build/` is **committed** so users don't have to `npm install`. Don't put `build/` back in `.gitignore`. `tsconfig.json` has `sourceMap`/`declarationMap` off so the committed output stays minimal — leave them off.
+
+**Releasing a new version**: bump `version` in **all three** of `package.json`, `.claude-plugin/plugin.json`, and the `plugins[].version` in `.claude-plugin/marketplace.json`. Then run `npm run verify-build` — it rebuilds `build/` and fails if the result diverges from what's committed. Commit any resulting `build/` changes before tagging.
+
+**Fallback if `${user_config.*}` doesn't resolve**: the documented format above is what `code.claude.com/docs/en/plugins-reference.md` describes, but if a particular Claude Code build doesn't surface install-time prompts, the user has to fall back to the standalone server (run `node build/index.js` with `FASTMAIL_EMAIL` and `FASTMAIL_API_TOKEN` in a `.env` file). Don't rely on shell env vars overriding `${user_config.*}` in `.mcp.json` — empty user_config substitutes to empty string and shadows the shell env.
+
 ### Known reliability issue: reply threading
 
 Sending with `inReplyTo` can silently fail (the tool returns success, but the reply doesn't materialize). [TROUBLESHOOTING.md](TROUBLESHOOTING.md) documents a verify-then-retry-without-`inReplyTo` pattern. If you touch `sendEmail`, don't regress this — and don't claim a fix without re-running the threading repro.
