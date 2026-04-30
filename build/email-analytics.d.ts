@@ -53,33 +53,24 @@ export interface EmailAnalytics {
 }
 export declare class EmailAnalyticsEngine {
     private fastmailClient;
+    private readonly userEmail;
     constructor(fastmailClient: FastmailClient);
-    /**
-     * Generate comprehensive email analytics for a given period
-     */
     generateAnalytics(options?: {
         startDate?: string;
         endDate?: string;
         maxEmails?: number;
         includeContent?: boolean;
     }): Promise<EmailAnalytics>;
-    /**
-     * Get volume analytics for the specified period
-     */
     getVolumeAnalytics(days?: number): Promise<EmailAnalytics['emailVolume']>;
-    /**
-     * Get top senders analytics
-     */
     getTopSenders(limit?: number, days?: number): Promise<EmailAnalytics['topSenders']>;
-    /**
-     * Get activity patterns for visualization
-     */
     getActivityPatterns(days?: number): Promise<EmailAnalytics['activityPatterns']>;
-    /**
-     * Generate a comprehensive email report
-     */
     generateEmailReport(days?: number): Promise<string>;
+    /**
+     * Pull both Inbox and Sent in parallel, paginate inside the window, and dedupe by id.
+     * An email can live in multiple mailboxes (Inbox + label), so the dedupe is required.
+     */
     private getEmailsInPeriod;
+    private isFromUser;
     private calculateVolumeAnalytics;
     private calculateSenderAnalytics;
     private calculateTemporalAnalytics;

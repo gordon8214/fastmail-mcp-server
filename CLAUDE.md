@@ -9,26 +9,33 @@ npm run build       # Compile TypeScript -> ./build (clean output dir before re-
 npm run watch       # Type-check + emit on change
 npm run dev         # Build then run the server over stdio
 npm run inspector   # Launch @modelcontextprotocol/inspector against build/index.js — primary debugging tool
+npm run smoke       # Live integration smoke test (no-op unless FASTMAIL_TEST_LIVE=1; actually sends/receives mail)
 ```
 
-There is no real test suite (`npm test` is a stub). `test-analytics.js` at the repo root is an ad-hoc script, not wired in.
+There is no automated test suite (`npm test` is still a stub). The closest thing is `scripts/integration-smoke.mjs` — a manual reproduction harness gated on `FASTMAIL_TEST_LIVE=1` that runs against a live account and verifies the send/reply/threading flow, analytics correctness, and Bcc privacy. Use it before tagging a release. It pollutes the inbox briefly (cleanup tries to trash test messages tagged `[fastmail-mcp-smoke]`).
 
 The server requires `FASTMAIL_EMAIL` and `FASTMAIL_API_TOKEN` in `.env` (loaded by `dotenv` at startup; missing values cause `process.exit(1)`). The token must be a Fastmail **API token** (not an app password) with at least the `Mail` and `Submission` scopes. See `.env.example`.
 
 ## Architecture
 
-Three source files, layered:
+Four source files, layered:
 
-- [src/index.ts](src/index.ts) — MCP server entrypoint. Registers tools (`tools/list`, `tools/call`) and prompts (`prompts/list`, `prompts/get`) via Zod-validated handlers, runs over `StdioServerTransport`. All tool dispatch is one big `switch` in the `tools/call` handler. `ensureInitialized()` lazy-initializes the JMAP session on first tool call.
-- [src/fastmail-client.ts](src/fastmail-client.ts) — Thin JMAP client. `initialize()` fetches `https://api.fastmail.com/jmap/session` and caches the `apiUrl` + the primary mail `accountId`. Every other method is a `makeRequest` against that `apiUrl` with a Bearer token.
-- [src/email-analytics.ts](src/email-analytics.ts) — `EmailAnalyticsEngine` wraps `FastmailClient` and computes derived stats (volume, top senders, activity patterns, content analysis). Used by the `generate_email_*`, `get_email_volume_stats`, `get_top_senders`, `get_activity_patterns`, `generate_email_report` tools.
+- [src/index.ts](src/index.ts) — MCP server entrypoint. Registers tools (`tools/list`, `tools/call`) and prompts (`prompts/list`, `prompts/get`) using the SDK's pre-built request schemas (`CallToolRequestSchema`, etc. — do **not** roll your own Zod request schemas; the SDK relies on these for response-type matching). Runs over `StdioServerTransport`. `ensureInitialized()` lazy-initializes the JMAP session on first tool call. Reports its own `version` by reading `package.json` at runtime via `import.meta.url` so the four-place version bump only needs to update the JSON files.
+- [src/tools.ts](src/tools.ts) — Tool registry. Each tool is a `ToolDefinition` with `{ name, description, inputSchema (JSON Schema for the SDK), argsSchema (Zod for validation), handler }`. `dispatchTool()` validates `args` against the Zod schema, then calls the handler with a `{ fastmail, analytics }` context. Handlers wrap user-supplied email content under an `untrusted_content` field with an `_note` reminding the LLM not to follow instructions found there.
+- [src/fastmail-client.ts](src/fastmail-client.ts) — Thin JMAP client. `initialize()` fetches `https://api.fastmail.com/jmap/session` and caches the `apiUrl` + the primary mail `accountId`. Every other method is a `makeRequest` against that `apiUrl` with a Bearer token. Mailbox list is cached for 5 minutes; `invalidateMailboxCache()` flushes it. All `fetch` calls have a 30-second `AbortSignal.timeout`. JMAP error envelopes (`['error', {type, description}, ...]`) are surfaced via the `extract<T>()` helper. `Email/set` failures are surfaced via per-id `notUpdated`/`notDestroyed` checks rather than silently passing.
+- [src/email-analytics.ts](src/email-analytics.ts) — `EmailAnalyticsEngine` wraps `FastmailClient` and computes derived stats. Captures `userEmail` from the client at construction (do not reach into `process.env` here). Queries Inbox and Sent separately and dedupes by id; uses the client's `getEmailsPaged()` to honor the requested window beyond a single page.
 
 ### JMAP patterns to know
 
 - **Listing emails is two round trips.** `Email/query` returns IDs; `Email/get` then hydrates them. `getEmails()` does both in separate `makeRequest` calls — the JMAP API supports back-references in one batch but this code does not use them. Don't add per-email follow-up calls in a loop; batch via the existing two-step pattern instead.
 - **`getEmails()` truncates bodies at 256 bytes** (`maxBodyValueBytes: 256`) for the listing path. `getEmail(id)` uses 100000 for full content. If you need previews + body in one shot, mirror `getEmail`'s settings.
-- **Sending is one batched request with a back-reference.** `sendEmail()` issues `Email/set` (creating a draft tagged `'#draft'`) plus `EmailSubmission/set` (referencing `#draft`) in a single `methodCalls` array, with `onSuccessDestroyEmail: ['#sendIt']` so the draft is cleaned up after submission. Splitting these into two requests will break the reference and orphan a draft.
+- **`getEmailsPaged()` paginates** by following `position += emails.length` until either the server's `total` is reached or the caller's `maxEmails` budget is spent. Each page caps at `MAX_PAGE_SIZE` (200). Use this for analytics over a window that may exceed one page; use `getEmails` for a single bounded list.
+- **Sending is one batched request with a back-reference.** `sendEmail()` issues `Email/set` (creating a draft tagged `'#draft'`) plus `EmailSubmission/set` (referencing `#draft`) in a single `methodCalls` array. Use `onSuccessUpdateEmail` (NOT `onSuccessDestroyEmail`) to move the draft into Sent and clear `keywords/$draft` on send so the returned `emailId` remains addressable. Splitting these into two requests will break the reference and orphan a draft.
+- **Replies need RFC822 headers, not JMAP ids.** `Email.inReplyTo` and `Email.references` are arrays of RFC822 Message-IDs, not JMAP ids. The public `sendEmail` API takes `inReplyToEmailId` (a JMAP id), then internally fetches that email's `messageId` + `references` properties and sets the headers. The pre-1.2.0 `inReplyTo` parameter (which incorrectly took a JMAP id) is still accepted as a deprecated alias for one release.
+- **Bcc never goes on the JMAP `Email` object.** Setting `email.bcc` causes Fastmail to ship a `Bcc:` header to all recipients. Bcc addresses must appear only in `EmailSubmission.envelope.rcptTo`. The Sent copy will lose the Bcc list — accepted tradeoff that matches Gmail/web Fastmail behavior.
 - **`mailboxIds` and `keywords` are dictionaries**, not arrays. Moving an email replaces the whole `mailboxIds` map; setting read state uses the patch syntax `keywords/$seen: true|false`.
+- **`Email/set` reports per-id failures.** Always check `result.notUpdated[id]` / `result.notDestroyed[id]` — JMAP returns success-shaped envelopes with per-id error reasons rather than throwing. Use the `extract<T>()` helper plus the `notUpdated`/`notDestroyed` pattern that `markAsRead`/`moveEmail`/`destroyEmail` already use.
+- **`delete_email` defaults to Trash.** The `deleteEmail(id, { permanent: true })` path destroys the email but only if it's already in Trash; otherwise it refuses. Don't change this without a strong reason — LLM data-loss is the failure mode.
 
 ### Stdio transport: stdout is the protocol channel
 
@@ -58,12 +65,18 @@ The bundle ships its own `node_modules/` because the desktop-app runtime is not 
 
 **Fallback if `${user_config.*}` doesn't resolve**: the documented format above is what `code.claude.com/docs/en/plugins-reference.md` describes, but if a particular Claude Code build doesn't surface install-time prompts, the user has to fall back to the standalone server (run `node build/index.js` with `FASTMAIL_EMAIL` and `FASTMAIL_API_TOKEN` in a `.env` file). Don't rely on shell env vars overriding `${user_config.*}` in `.mcp.json` — empty user_config substitutes to empty string and shadows the shell env.
 
-### Known reliability issue: reply threading
+### Reply threading: fixed in 1.2.0, watch for regressions
 
-Sending with `inReplyTo` can silently fail (the tool returns success, but the reply doesn't materialize). [TROUBLESHOOTING.md](TROUBLESHOOTING.md) documents a verify-then-retry-without-`inReplyTo` pattern. If you touch `sendEmail`, don't regress this — and don't claim a fix without re-running the threading repro.
+Pre-1.2.0 `sendEmail` had stacked bugs (the draft was destroyed on send so the returned id was invalid; the `inReplyTo` parameter was misused as if it were an RFC822 header value when it was actually a JMAP id). Both are fixed. [TROUBLESHOOTING.md](TROUBLESHOOTING.md) documents the history and the current contract. **If you touch `sendEmail`, run `FASTMAIL_TEST_LIVE=1 npm run smoke` against a live Fastmail account** — the smoke script exercises send/reply/threading, analytics, and Bcc privacy. A passing build is necessary but not sufficient.
 
 ## Adding a new tool
 
-1. Add the entry to the `tools` array returned by the `tools/list` handler in [src/index.ts](src/index.ts) (name, description, JSON-schema `inputSchema`).
-2. Add a `case` in the `tools/call` handler. Wrap any new Fastmail interaction in `FastmailClient` rather than calling `makeRequest` directly from `index.ts`.
-3. Return `{ content: [{ type: 'text', text: ... }] }`. For errors, return the same shape with `isError: true` instead of throwing — the surrounding try/catch already converts thrown errors to that shape, but explicit returns give better messages.
+1. Add a new `ToolDefinition` to the `TOOLS` array in [src/tools.ts](src/tools.ts). Provide:
+   - `name`, `description` (append the `UNTRUSTED_NOTE` constant if the tool surfaces email content),
+   - `inputSchema` — JSON Schema for `tools/list` (the SDK shows this to LLMs),
+   - `argsSchema` — Zod schema with the same shape, validates `args` at dispatch time,
+   - `handler(args, ctx)` — receives parsed args and `{ fastmail, analytics }`, returns `{ content: [{ type: 'text', text }], isError? }`.
+2. Wrap any new Fastmail interaction inside `FastmailClient` — don't call `makeRequest` directly from a handler.
+3. For tools that return user-supplied content (subjects, bodies, sender names), wrap that content in an `untrusted_content` field rather than mixing it with trusted ids/timestamps. Use the `formatEmailListItem` / `formatFullEmail` helpers as reference.
+4. Surface `notUpdated`/`notDestroyed`/`notCreated` errors from any `Email/set` calls — never silently treat them as success.
+5. Return errors via `{ content: [{ type: 'text', text }], isError: true }` rather than throwing where possible; `dispatchTool` will convert thrown errors but explicit messages read better.

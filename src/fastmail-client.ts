@@ -26,7 +26,25 @@ interface JMAPResponse {
   sessionState?: string;
 }
 
-interface Email {
+interface JMAPSetError {
+  type: string;
+  description?: string;
+  properties?: string[];
+}
+
+interface JMAPSetResult<T = unknown> {
+  accountId: string;
+  oldState?: string;
+  newState?: string;
+  created?: Record<string, T> | null;
+  updated?: Record<string, T | null> | null;
+  destroyed?: string[] | null;
+  notCreated?: Record<string, JMAPSetError> | null;
+  notUpdated?: Record<string, JMAPSetError> | null;
+  notDestroyed?: Record<string, JMAPSetError> | null;
+}
+
+export interface Email {
   id: string;
   blobId: string;
   threadId: string;
@@ -43,6 +61,8 @@ interface Email {
   sentAt?: string;
   hasAttachment: boolean;
   preview: string;
+  messageId?: string[];
+  references?: string[];
   bodyValues?: Record<string, { value: string; isEncodingProblem: boolean }>;
   textBody?: Array<{ partId: string; type: string }>;
   htmlBody?: Array<{ partId: string; type: string }>;
@@ -56,7 +76,7 @@ interface Email {
   }>;
 }
 
-interface Mailbox {
+export interface Mailbox {
   id: string;
   name: string;
   parentId?: string;
@@ -80,22 +100,55 @@ interface Mailbox {
   isSubscribed: boolean;
 }
 
+const REQUEST_TIMEOUT_MS = 30_000;
+const MAILBOX_CACHE_TTL_MS = 5 * 60_000;
+const MAX_PAGE_SIZE = 200;
+const DEFAULT_PAGE_SIZE = 50;
+
+function clampLimit(limit: number | undefined): number {
+  return Math.min(Math.max(limit ?? DEFAULT_PAGE_SIZE, 1), MAX_PAGE_SIZE);
+}
+
+export interface ListEmailsOptions {
+  mailboxId?: string;
+  limit?: number;
+  position?: number;
+  filter?: {
+    text?: string;
+    from?: string;
+    to?: string;
+    subject?: string;
+    after?: string;
+    before?: string;
+    hasAttachment?: boolean;
+    isUnread?: boolean;
+  };
+}
+
 export class FastmailClient {
   private session: JMAPSession | null = null;
   private accountId: string | null = null;
+  private mailboxesCache: { value: Mailbox[]; expires: number } | null = null;
+  private readonly normalizedEmail: string;
 
   constructor(
     private email: string,
     private apiToken: string
-  ) {}
+  ) {
+    this.normalizedEmail = email.trim().toLowerCase();
+  }
+
+  get userEmail(): string {
+    return this.normalizedEmail;
+  }
 
   async initialize(): Promise<void> {
-    // Get session
     const sessionResponse = await fetch('https://api.fastmail.com/jmap/session', {
       headers: {
         'Authorization': `Bearer ${this.apiToken}`,
         'Content-Type': 'application/json'
-      }
+      },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
     });
 
     if (!sessionResponse.ok) {
@@ -103,13 +156,15 @@ export class FastmailClient {
     }
 
     this.session = await sessionResponse.json() as JMAPSession;
-    
-    // Get primary account ID
     this.accountId = this.session.primaryAccounts['urn:ietf:params:jmap:mail'];
-    
+
     if (!this.accountId) {
       throw new Error('No primary mail account found');
     }
+  }
+
+  invalidateMailboxCache(): void {
+    this.mailboxesCache = null;
   }
 
   private async makeRequest(request: JMAPRequest): Promise<JMAPResponse> {
@@ -123,7 +178,8 @@ export class FastmailClient {
         'Authorization': `Bearer ${this.apiToken}`,
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify(request)
+      body: JSON.stringify(request),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
     });
 
     if (!response.ok) {
@@ -133,7 +189,28 @@ export class FastmailClient {
     return await response.json() as JMAPResponse;
   }
 
+  private extract<T>(response: JMAPResponse, index = 0): T {
+    const tuple = response.methodResponses[index];
+    if (!tuple) {
+      throw new Error(`JMAP response missing method response at index ${index}`);
+    }
+    const [name, result] = tuple;
+    if (name === 'error') {
+      const desc = result?.description ? ' — ' + result.description : '';
+      throw new Error(`JMAP error: ${result?.type ?? 'unknown'}${desc}`);
+    }
+    return result as T;
+  }
+
+  private describeSetError(err: JMAPSetError): string {
+    return err.description ? `${err.type} — ${err.description}` : err.type;
+  }
+
   async getMailboxes(): Promise<Mailbox[]> {
+    if (this.mailboxesCache && Date.now() < this.mailboxesCache.expires) {
+      return this.mailboxesCache.value;
+    }
+
     const response = await this.makeRequest({
       using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail'],
       methodCalls: [
@@ -144,47 +221,34 @@ export class FastmailClient {
       ]
     });
 
-    const [, result] = response.methodResponses[0];
+    const result = this.extract<{ list: Mailbox[] }>(response);
+    this.mailboxesCache = {
+      value: result.list,
+      expires: Date.now() + MAILBOX_CACHE_TTL_MS
+    };
     return result.list;
   }
 
-  async getEmails(options: {
-    mailboxId?: string;
-    limit?: number;
-    position?: number;
-    filter?: {
-      text?: string;
-      from?: string;
-      to?: string;
-      subject?: string;
-      after?: string;
-      before?: string;
-      hasAttachment?: boolean;
-      isUnread?: boolean;
-    };
-  } = {}): Promise<{ emails: Email[]; total: number }> {
-    // Build filter
+  async getMailboxByRole(role: string): Promise<Mailbox | undefined> {
+    const mailboxes = await this.getMailboxes();
+    return mailboxes.find(mb => mb.role === role);
+  }
+
+  async getEmails(options: ListEmailsOptions = {}): Promise<{ emails: Email[]; total: number }> {
     const filter: any = {};
-    
+
     if (options.mailboxId) {
       filter.inMailbox = options.mailboxId;
     }
-    
+
     if (options.filter) {
-      Object.assign(filter, options.filter);
-      
-      // Convert isUnread to notKeyword
-      if ('isUnread' in options.filter) {
-        if (options.filter.isUnread) {
-          filter.notKeyword = '$seen';
-        } else {
-          filter.hasKeyword = '$seen';
-        }
-        delete filter.isUnread;
+      const { isUnread, ...rest } = options.filter;
+      Object.assign(filter, rest);
+      if (isUnread !== undefined) {
+        filter[isUnread ? 'notKeyword' : 'hasKeyword'] = '$seen';
       }
     }
 
-    // First, query for email IDs
     const queryResponse = await this.makeRequest({
       using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail'],
       methodCalls: [
@@ -192,21 +256,20 @@ export class FastmailClient {
           accountId: this.accountId,
           filter,
           sort: [{ property: 'receivedAt', isAscending: false }],
-          limit: options.limit || 50,
+          limit: clampLimit(options.limit),
           position: options.position || 0
         }, '0']
       ]
     });
 
-    const [, queryResult] = queryResponse.methodResponses[0];
+    const queryResult = this.extract<{ ids: string[]; total: number }>(queryResponse);
     const emailIds = queryResult.ids;
     const total = queryResult.total;
 
     if (emailIds.length === 0) {
-      return { emails: [], total: 0 };
+      return { emails: [], total };
     }
 
-    // Then, get the email details
     const getResponse = await this.makeRequest({
       using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail'],
       methodCalls: [
@@ -217,6 +280,7 @@ export class FastmailClient {
             'id', 'blobId', 'threadId', 'mailboxIds', 'keywords',
             'size', 'receivedAt', 'subject', 'from', 'to', 'cc', 'bcc',
             'replyTo', 'sentAt', 'hasAttachment', 'preview',
+            'messageId', 'references',
             'bodyValues', 'textBody', 'htmlBody', 'attachments'
           ],
           fetchTextBodyValues: true,
@@ -226,8 +290,33 @@ export class FastmailClient {
       ]
     });
 
-    const [, getResult] = getResponse.methodResponses[0];
+    const getResult = this.extract<{ list: Email[] }>(getResponse);
     return { emails: getResult.list, total };
+  }
+
+  /**
+   * Page through results until either maxEmails is reached or the server reports total exhausted.
+   * Used by analytics to honor a true window rather than a single capped page.
+   */
+  async getEmailsPaged(options: ListEmailsOptions & { maxEmails: number }): Promise<{ emails: Email[]; total: number }> {
+    const { maxEmails, ...rest } = options;
+    const collected: Email[] = [];
+    let position = 0;
+    let total = 0;
+
+    while (collected.length < maxEmails) {
+      const remaining = maxEmails - collected.length;
+      const limit = Math.min(remaining, MAX_PAGE_SIZE);
+      const { emails, total: t } = await this.getEmails({ ...rest, position, limit });
+      total = t;
+      if (emails.length === 0) break;
+      collected.push(...emails);
+      position += emails.length;
+      if (position >= total) break;
+      if (emails.length < limit) break;
+    }
+
+    return { emails: collected, total };
   }
 
   async getEmail(emailId: string): Promise<Email | null> {
@@ -237,16 +326,35 @@ export class FastmailClient {
         ['Email/get', {
           accountId: this.accountId,
           ids: [emailId],
-          properties: null, // Get all properties
+          properties: null,
           fetchTextBodyValues: true,
           fetchHTMLBodyValues: true,
-          maxBodyValueBytes: 100000 // Get more body content
+          maxBodyValueBytes: 100000
         }, '0']
       ]
     });
 
-    const [, result] = response.methodResponses[0];
+    const result = this.extract<{ list: Email[] }>(response);
     return result.list[0] || null;
+  }
+
+  private async getEmailReplyHeaders(emailId: string): Promise<{ messageId?: string[]; references?: string[] }> {
+    const response = await this.makeRequest({
+      using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail'],
+      methodCalls: [
+        ['Email/get', {
+          accountId: this.accountId,
+          ids: [emailId],
+          properties: ['messageId', 'references']
+        }, '0']
+      ]
+    });
+
+    const result = this.extract<{ list: Array<{ messageId?: string[]; references?: string[] }> }>(response);
+    if (!result.list[0]) {
+      throw new Error(`Cannot resolve reply headers: parent email ${emailId} not found`);
+    }
+    return result.list[0];
   }
 
   async sendEmail(options: {
@@ -261,36 +369,38 @@ export class FastmailClient {
       name: string;
       type: string;
     }>;
+    /** JMAP id of the email being replied to. Server resolves Message-ID and References for proper threading. */
+    inReplyToEmailId?: string;
+    /** @deprecated use inReplyToEmailId — pre-1.2.0 callers passed a JMAP id here, which produced an invalid In-Reply-To header. Treated as inReplyToEmailId for back-compat. */
     inReplyTo?: string;
-    references?: string[];
   }): Promise<{ emailId: string; sentAt: string }> {
-    try {
-      const draftsMailboxId = await this.getDraftsMailbox();
-      const identityId = await this.getPrimaryIdentity();
-    
-    // Create email draft
-    const bodyParts: any[] = [];
-    
-    if (options.textBody) {
-      bodyParts.push({
-        type: 'text/plain',
-        value: options.textBody
-      });
+    const draftsMailbox = await this.getMailboxByRole('drafts');
+    const sentMailbox = await this.getMailboxByRole('sent');
+    if (!draftsMailbox) throw new Error('Drafts mailbox not found');
+    if (!sentMailbox) throw new Error('Sent mailbox not found');
+    const identityId = await this.getPrimaryIdentity();
+
+    const replyParentId = options.inReplyToEmailId ?? options.inReplyTo;
+    let inReplyToHeader: string[] | undefined;
+    let referencesHeader: string[] | undefined;
+    if (replyParentId) {
+      const parent = await this.getEmailReplyHeaders(replyParentId);
+      if (parent.messageId && parent.messageId.length > 0) {
+        inReplyToHeader = parent.messageId;
+        referencesHeader = [...(parent.references ?? []), ...parent.messageId];
+      }
     }
-    
-    if (options.htmlBody) {
-      bodyParts.push({
-        type: 'text/html',
-        value: options.htmlBody
-      });
-    }
+
+    const bodyParts: Array<{ type: string; value: string }> = [];
+    if (options.textBody) bodyParts.push({ type: 'text/plain', value: options.textBody });
+    if (options.htmlBody) bodyParts.push({ type: 'text/html', value: options.htmlBody });
 
     const email: any = {
       from: [{ email: this.email }],
       to: options.to,
       subject: options.subject,
       keywords: { '$draft': true },
-      mailboxIds: { [draftsMailboxId]: true }, // Place in drafts mailbox
+      mailboxIds: { [draftsMailbox.id]: true },
       bodyValues: {},
       textBody: [],
       htmlBody: [],
@@ -298,49 +408,54 @@ export class FastmailClient {
     };
 
     if (options.cc) email.cc = options.cc;
-    if (options.bcc) email.bcc = options.bcc;
-    if (options.inReplyTo) email.inReplyTo = options.inReplyTo;
-    if (options.references) email.references = options.references;
+    // C6: do NOT set email.bcc — Bcc recipients are delivered via envelope.rcptTo only,
+    // so the Bcc header never appears on the delivered (or Sent) message.
+    if (inReplyToHeader) email.inReplyTo = inReplyToHeader;
+    if (referencesHeader) email.references = referencesHeader;
 
-    // Add body parts
     bodyParts.forEach((part, index) => {
       const partId = `part${index}`;
       email.bodyValues[partId] = {
         value: part.value,
         charset: 'utf-8'
       };
-      
       if (part.type === 'text/plain') {
         email.textBody.push({ partId, type: 'text/plain' });
-      } else if (part.type === 'text/html') {
+      } else {
         email.htmlBody.push({ partId, type: 'text/html' });
       }
     });
-    
-    // Only include htmlBody if we actually have HTML content
-    if (email.htmlBody.length === 0) {
-      delete email.htmlBody;
-    }
 
-    // Create draft and send
+    if (email.htmlBody.length === 0) delete email.htmlBody;
+    if (email.textBody.length === 0) delete email.textBody;
+
     const response = await this.makeRequest({
-      using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail', 'urn:ietf:params:jmap:submission'],
+      using: [
+        'urn:ietf:params:jmap:core',
+        'urn:ietf:params:jmap:mail',
+        'urn:ietf:params:jmap:submission'
+      ],
       methodCalls: [
-        // Create email draft
         ['Email/set', {
           accountId: this.accountId,
-          create: {
-            'draft': email
-          }
+          create: { 'draft': email }
         }, '0'],
-        // Send the email
         ['EmailSubmission/set', {
           accountId: this.accountId,
-          onSuccessDestroyEmail: ['#sendIt'],
+          // C3: move the draft to Sent and clear the $draft keyword on success,
+          // instead of destroying it. This keeps the returned emailId addressable.
+          onSuccessUpdateEmail: {
+            '#sendIt': {
+              [`mailboxIds/${draftsMailbox.id}`]: null,
+              [`mailboxIds/${sentMailbox.id}`]: true,
+              'keywords/$draft': null,
+              'keywords/$seen': true
+            }
+          },
           create: {
             'sendIt': {
               emailId: '#draft',
-              identityId: identityId,
+              identityId,
               envelope: {
                 mailFrom: { email: this.email },
                 rcptTo: [
@@ -355,29 +470,26 @@ export class FastmailClient {
       ]
     });
 
-    const [, createResult] = response.methodResponses[0];
-    const [, sendResult] = response.methodResponses[1];
+    const createResult = this.extract<JMAPSetResult<{ id: string }>>(response, 0);
+    const sendResult = this.extract<JMAPSetResult<{ sendAt: string }>>(response, 1);
 
-    if (!createResult || !createResult.created || !createResult.created.draft) {
-      throw new Error(`Failed to create draft: ${JSON.stringify(createResult)}`);
+    const draftRecord = createResult.created?.draft;
+    if (!draftRecord) {
+      const reason = createResult.notCreated?.draft;
+      throw new Error(`Failed to create draft${reason ? `: ${this.describeSetError(reason)}` : ''}`);
     }
-    
-    if (!sendResult || !sendResult.created || !sendResult.created.sendIt) {
-      throw new Error(`Failed to send email: ${JSON.stringify(sendResult)}`);
+
+    const sendRecord = sendResult.created?.sendIt;
+    if (!sendRecord) {
+      const reason = sendResult.notCreated?.sendIt;
+      throw new Error(`Failed to send email${reason ? `: ${this.describeSetError(reason)}` : ''}`);
     }
-    
-    const emailId = createResult.created.draft.id;
-    const sentAt = sendResult.created.sendIt.sendAt;
-    
-    return { emailId, sentAt };
-    } catch (error) {
-      console.error('sendEmail failed:', error instanceof Error ? error.message : String(error));
-      throw error;
-    }
+
+    return { emailId: draftRecord.id, sentAt: sendRecord.sendAt };
   }
 
   async markAsRead(emailId: string, read: boolean = true): Promise<void> {
-    await this.makeRequest({
+    const response = await this.makeRequest({
       using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail'],
       methodCalls: [
         ['Email/set', {
@@ -390,35 +502,62 @@ export class FastmailClient {
         }, '0']
       ]
     });
+
+    const result = this.extract<JMAPSetResult>(response);
+    const failure = result.notUpdated?.[emailId];
+    if (failure) {
+      throw new Error(`Failed to mark email as ${read ? 'read' : 'unread'}: ${this.describeSetError(failure)}`);
+    }
   }
 
   async moveEmail(emailId: string, targetMailboxId: string): Promise<void> {
-    // First get current mailboxes
-    const email = await this.getEmail(emailId);
-    if (!email) {
-      throw new Error('Email not found');
-    }
-
-    // Create new mailboxIds with only the target
-    const newMailboxIds = { [targetMailboxId]: true };
-
-    await this.makeRequest({
+    const response = await this.makeRequest({
       using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail'],
       methodCalls: [
         ['Email/set', {
           accountId: this.accountId,
           update: {
             [emailId]: {
-              mailboxIds: newMailboxIds
+              mailboxIds: { [targetMailboxId]: true }
             }
           }
         }, '0']
       ]
     });
+
+    const result = this.extract<JMAPSetResult>(response);
+    const failure = result.notUpdated?.[emailId];
+    if (failure) {
+      throw new Error(`Failed to move email: ${this.describeSetError(failure)}`);
+    }
   }
 
-  async deleteEmail(emailId: string): Promise<void> {
-    await this.makeRequest({
+  /**
+   * Default behavior: move to Trash. With { permanent: true }, destroy the email — but only
+   * if it is already in the Trash mailbox (refuses otherwise to prevent accidental data loss).
+   */
+  async deleteEmail(emailId: string, opts: { permanent?: boolean } = {}): Promise<void> {
+    const trash = await this.getMailboxByRole('trash');
+    if (!trash) throw new Error('Trash mailbox not found');
+
+    if (opts.permanent) {
+      const email = await this.getEmail(emailId);
+      if (!email) throw new Error(`Email ${emailId} not found`);
+      if (!email.mailboxIds?.[trash.id]) {
+        throw new Error(
+          `Refusing to permanently delete email ${emailId}: it is not in the Trash mailbox. ` +
+          `Move it to Trash first (call delete_email without permanent), then call again with permanent: true.`
+        );
+      }
+      await this.destroyEmail(emailId);
+      return;
+    }
+
+    await this.moveEmail(emailId, trash.id);
+  }
+
+  private async destroyEmail(emailId: string): Promise<void> {
+    const response = await this.makeRequest({
       using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail'],
       methodCalls: [
         ['Email/set', {
@@ -427,22 +566,19 @@ export class FastmailClient {
         }, '0']
       ]
     });
+
+    const result = this.extract<JMAPSetResult>(response);
+    const failure = result.notDestroyed?.[emailId];
+    if (failure) {
+      throw new Error(`Failed to destroy email: ${this.describeSetError(failure)}`);
+    }
   }
 
-  async searchEmails(query: string, limit: number = 50): Promise<{ emails: Email[]; total: number }> {
+  async searchEmails(query: string, limit?: number): Promise<{ emails: Email[]; total: number }> {
     return this.getEmails({
       filter: { text: query },
-      limit
+      limit: clampLimit(limit)
     });
-  }
-
-  private async getDraftsMailbox(): Promise<string> {
-    const mailboxes = await this.getMailboxes();
-    const draftsMailbox = mailboxes.find(mb => mb.role === 'drafts');
-    if (!draftsMailbox) {
-      throw new Error('Drafts mailbox not found');
-    }
-    return draftsMailbox.id;
   }
 
   private async getPrimaryIdentity(): Promise<string> {
@@ -456,7 +592,7 @@ export class FastmailClient {
       ]
     });
 
-    const [, result] = response.methodResponses[0];
+    const result = this.extract<{ list: Array<{ id: string }> }>(response);
     if (!result.list || result.list.length === 0) {
       throw new Error('No identities found');
     }

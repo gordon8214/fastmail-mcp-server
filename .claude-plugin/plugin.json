@@ -1,6 +1,6 @@
 {
   "name": "fastmail-mcp",
-  "description": "Fastmail email management via JMAP — list/search/send mail, drafts, labels, analytics",
+  "description": "Fastmail email management via JMAP — list/search/send/reply, mark read, move, trash, plus analytics",
   "version": "1.1.0",
   "author": {
     "name": "Alejandro Diaz de Cerio",
